@@ -10,8 +10,21 @@
     dexp: (x, r) => S.dexp(x, r), pexp: (q, r) => S.pexp(q, r),
     dnorm: (x, m = 0, s = 1) => S.dnorm(x, m, s), pnorm: (q, m = 0, s = 1) => S.pnorm(q, m, s),
     qnorm: (p, m = 0, s = 1) => S.qnorm(p, m, s), qexp: (p, r) => S.qexp(p, r), qunif: (p, a, b) => S.qunif(p, a, b),
+    pt: (q, df) => S.pt(q, df), qt: (p, df) => S.qt(p, df),
+    min: (...a) => Math.min(...a), max: (...a) => Math.max(...a),
+    ceiling: Math.ceil, floor: Math.floor,
+    round: (x, d = 0) => Math.round(x * 10 ** d) / 10 ** d,
   };
-  const CONST = { pi: Math.PI, e: Math.E };
+  // R argument names → position, so named args work in any order
+  const ARGS = {
+    dbinom: ['x', 'size', 'prob'], pbinom: ['q', 'size', 'prob'],
+    dpois: ['x', 'lambda'], ppois: ['q', 'lambda'],
+    dunif: ['x', 'min', 'max'], punif: ['q', 'min', 'max'], qunif: ['p', 'min', 'max'],
+    dexp: ['x', 'rate'], pexp: ['q', 'rate'], qexp: ['p', 'rate'],
+    dnorm: ['x', 'mean', 'sd'], pnorm: ['q', 'mean', 'sd'], qnorm: ['p', 'mean', 'sd'],
+    pt: ['q', 'df'], qt: ['p', 'df'], choose: ['n', 'k'], round: ['x', 'digits'],
+  };
+  const CONST = { pi: Math.PI, e: Math.E, TRUE: 1, FALSE: 0, T: 1, F: 0 };
 
   function tokenize(s) {
     const out = [];
@@ -34,7 +47,7 @@
         i = j; continue;
       }
       if ('+-*/^(),%!'.includes(c)) { out.push({ t: c }); i++; continue; }
-      if (c === '=' ) { i++; continue; } // allow "size = 10" style args: ignore '=' and the name before it is handled below
+      if (c === '=') { out.push({ t: '=' }); i++; continue; } // R-style named args
       throw new Error('Unexpected character: ' + c);
     }
     return out;
@@ -91,18 +104,31 @@
       if (tk.t === 'id') {
         const name = tk.v;
         if (eat('(')) {
-          const args = [];
+          const pos = [], named = {};
           if (!eat(')')) {
             do {
-              // skip "name =" in R-style named args
-              if (peek() && peek().t === 'id' && tokens[p + 1] && tokens[p + 1].t !== '(' &&
-                  ['x', 'q', 'p', 'size', 'prob', 'lambda', 'rate', 'mean', 'sd', 'min', 'max', 'n', 'k'].includes(peek().v) &&
-                  tokens[p + 1].t !== ',' && tokens[p + 1].t !== ')') { p++; }
-              args.push(expr());
+              let argName = null;
+              // R-style named arg: "name = value"
+              if (peek() && peek().t === 'id' && tokens[p + 1] && tokens[p + 1].t === '=') { argName = peek().v; p += 2; }
+              const v = expr();
+              if (argName) named[argName] = v; else pos.push(v);
             } while (eat(','));
             if (!eat(')')) throw new Error('Missing )');
           }
           if (!FN[name]) throw new Error('Unknown function ' + name);
+          let lower = true;
+          if ('lower.tail' in named) { lower = !!named['lower.tail']; delete named['lower.tail']; }
+          const names = ARGS[name] || [];
+          const args = pos.slice();
+          for (const [k, v] of Object.entries(named)) {
+            const i = names.indexOf(k);
+            if (i < 0) throw new Error(`Unknown argument ${k} for ${name}`);
+            args[i] = v;
+          }
+          if (!lower) {
+            if (name[0] === 'p') return 1 - FN[name](...args);
+            if (name[0] === 'q') { args[0] = 1 - args[0]; return FN[name](...args); }
+          }
           return FN[name](...args);
         }
         if (name in CONST) return CONST[name];
